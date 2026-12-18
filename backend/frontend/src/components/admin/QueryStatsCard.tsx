@@ -14,7 +14,6 @@ interface QueryStats {
   top_topics: TopTopic[];
 }
 
-const initialStats: QueryStats = { queries_today: 0, avg_response_seconds: 0, top_topics: [] };
 const BAR_COLORS = ['bg-emerald-500', 'bg-rose-500', 'bg-slate-400'];
 const VALUE_COLORS = ['text-emerald-400', 'text-rose-400', 'text-slate-300'];
 
@@ -23,13 +22,23 @@ interface QueryStatsCardProps {
 }
 
 export function QueryStatsCard({ onViewReport }: QueryStatsCardProps) {
-  const [stats, setStats] = useState<QueryStats>(initialStats);
+  const [stats, setStats] = useState<QueryStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
       const response = await apiFetch('/api/system/query-stats');
-      if (response.ok) setStats(await response.json());
+      if (!response.ok) throw new Error(`El servidor respondió con HTTP ${response.status}.`);
+      const data = await response.json() as QueryStats;
+      if (typeof data.queries_today !== 'number' || typeof data.avg_response_seconds !== 'number' || !Array.isArray(data.top_topics)) {
+        throw new Error('El servidor devolvió estadísticas incompletas.');
+      }
+      setStats(data);
+    } catch (fetchError) {
+      setError(fetchError instanceof Error ? fetchError.message : 'No se pudieron cargar las estadísticas.');
     } finally {
       setLoading(false);
     }
@@ -39,19 +48,25 @@ export function QueryStatsCard({ onViewReport }: QueryStatsCardProps) {
 
   return (
     <div className="grid gap-4 xl:grid-cols-3">
+      {error ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-white px-4 py-3 text-sm text-rose-700 dark:bg-slate-900 dark:text-rose-300 xl:col-span-3" role="alert">
+          <span>{stats ? `No se pudieron actualizar las estadísticas; se conserva la última lectura. ${error}` : error}</span>
+          <button type="button" onClick={() => void refresh()} disabled={loading} className="rounded-lg border border-current px-3 py-1.5 font-semibold disabled:opacity-50">Reintentar</button>
+        </div>
+      ) : null}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 dark:border-none dark:bg-[#0b1f3a]">
         <div className="flex items-center gap-3">
           <span className="rounded-xl bg-slate-100 p-2.5 text-slate-600 dark:bg-white/10 dark:text-slate-200"><MessageSquare className="h-5 w-5" /></span>
           <span className="text-xs font-bold tracking-widest text-slate-500 dark:text-slate-300">CONSULTAS HOY</span>
         </div>
-        <p className="mt-3 text-3xl font-bold italic text-slate-900 dark:text-white">{loading ? '…' : stats.queries_today}</p>
+        <p className="mt-3 text-3xl font-bold italic text-slate-900 dark:text-white">{loading && !stats ? '…' : stats?.queries_today ?? '—'}</p>
       </div>
       <div className="rounded-2xl bg-white border border-slate-200 p-5 dark:border-none dark:bg-[#0b1f3a]">
         <div className="flex items-center gap-3">
           <span className="rounded-xl bg-rose-500/10 p-2.5 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400"><Zap className="h-5 w-5" /></span>
           <span className="text-xs font-bold tracking-widest text-slate-500 dark:text-slate-300">RESPUESTA PROMEDIO</span>
         </div>
-        <p className="mt-3 text-3xl font-bold italic text-slate-900 dark:text-white">{loading ? '…' : `${stats.avg_response_seconds}s`}</p>
+        <p className="mt-3 text-3xl font-bold italic text-slate-900 dark:text-white">{loading && !stats ? '…' : stats ? `${stats.avg_response_seconds}s` : '—'}</p>
       </div>
 
       <div className="rounded-2xl bg-white border border-slate-200 p-6 dark:border-none dark:bg-[#0b1f3a] xl:row-span-2">
@@ -64,10 +79,12 @@ export function QueryStatsCard({ onViewReport }: QueryStatsCardProps) {
           )}
         </div>
         <div className="mt-6 space-y-5">
-          {stats.top_topics.length === 0 && !loading && (
+          {stats && stats.top_topics.length === 0 && !loading && (
             <p className="text-sm text-slate-500 dark:text-slate-400">Aún no hay consultas registradas.</p>
           )}
-          {stats.top_topics.map((topic, index) => (
+          {!stats && loading ? <p className="text-sm text-slate-500 dark:text-slate-400">Cargando temas…</p> : null}
+          {!stats && error ? <p className="text-sm text-rose-600 dark:text-rose-400">No fue posible consultar los temas.</p> : null}
+          {stats?.top_topics.map((topic, index) => (
             <div key={topic.category}>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-slate-700 dark:text-slate-200">{topic.category}</span>

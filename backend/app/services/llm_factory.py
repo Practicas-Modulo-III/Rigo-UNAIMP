@@ -92,10 +92,17 @@ class DualModeLLM:
             async for token in self.local.stream_generate(prompt):
                 yield token
             return
+        emitted_cloud_token = False
         try:
             async for token in self.cloud.stream_generate(prompt):
+                if token:
+                    emitted_cloud_token = True
                 yield token
         except Exception:
+            # Never append a second model's answer after part of the cloud answer
+            # has already reached the client.
+            if emitted_cloud_token:
+                raise
             async for token in self.local.stream_generate(prompt):
                 yield token
 

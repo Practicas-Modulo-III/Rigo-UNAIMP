@@ -1,11 +1,15 @@
 ﻿import json
+import logging
 import re
 import time
+import asyncio
 from collections.abc import AsyncIterator
 
 import chromadb
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from sqlalchemy import select
 
@@ -15,9 +19,11 @@ from app.models import Book, QueryLog
 from app.schemas import ChatFilters, ChatRequest
 from app.services.embeddings_factory import get_embeddings
 from app.services.llm_factory import get_llm
+from app.security import chat_concurrency_limiter, client_address, enforce_chat_rate_limit
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 NO_CONTEXT_MESSAGE = "No encuentro esa información en los fondos bibliográficos indexados actualmente."
 OFF_TOPIC_MESSAGE = (
     "Soy RIGO, el asistente bibliográfico de la UNA Piura. Solo puedo ayudarte a buscar libros, "
@@ -28,6 +34,8 @@ OFF_TOPIC_MESSAGE = (
 # chunk (e.g. a mistagged upload) from grounding a confident-sounding but wrong answer.
 MIN_SIMILARITY = 0.70
 COLLECTION_NAME = "rigo_biblioteca_docs"
+RETRIEVAL_TOP_K = 5
+FILTERED_RETRIEVAL_CANDIDATES = 50
 # SSE order: event: metadata, event: token, event: done.
 
 
@@ -85,18 +93,46 @@ def matches_filters(book: Book, filters: ChatFilters | None) -> bool:
     return True
 
 
+def retrieval_candidate_count(filters: ChatFilters | None, vector_count: int) -> int:
+    """Overfetch when filters are restrictive, then let catalog SQL apply exact matches.
+
+    Some existing Chroma records predate category/year metadata, so vector-side where clauses
+    could silently exclude valid books. The SQL catalog remains the source of truth.
+    """
+    if vector_count <= 0:
+        return 0
+    if filters is None:
+        return min(RETRIEVAL_TOP_K, vector_count)
+
+    has_category = filters.category not in (None, "", "Todas")
+    has_pasillo = filters.pasillo not in (None, "", "Todos")
+    has_year_range = filters.year_start is not None or filters.year_end is not None
+    limit = FILTERED_RETRIEVAL_CANDIDATES if has_category or has_pasillo or has_year_range else RETRIEVAL_TOP_K
+    return min(limit, vector_count)
+
+
 async def retrieve_raw(question: str, filters: ChatFilters | None) -> list[dict]:
-    """Embed with Ollama (768 dimensions), query persistent Chroma top 5, and join each
-    hit against its catalog Book row — the source of truth for category/year/status,
-    since the vector store only carries location/page metadata. Returns every catalog-linked
-    hit regardless of similarity, so callers that need to see low-relevance matches (the admin
-    vector-inspect diagnostic) aren't blind to them."""
+    """Embed asynchronously, then run blocking Chroma and catalog work in a worker thread."""
     vector = await get_embeddings(settings).embed(question, prefix="search_query: ")
+    return await run_in_threadpool(retrieve_candidates, vector, filters)
+
+
+def retrieve_candidates(vector: list[float], filters: ChatFilters | None) -> list[dict]:
+    """Query Chroma, then apply exact filters from the catalog SQL source of truth.
+
+    Restrictive filters overfetch up to 50 vector candidates so relevant catalog matches are
+    not lost just because they ranked below the unfiltered top five. Returned chunks stay capped
+    at the normal top five and preserve Chroma relevance order. This function is synchronous and
+    must be called through the worker thread pool from the async chat flow.
+    """
     client = chromadb.PersistentClient(path=settings.CHROMA_PERSIST_DIRECTORY)
     collection = client.get_or_create_collection(COLLECTION_NAME, metadata={"hnsw:space": "cosine"})
+    candidate_count = retrieval_candidate_count(filters, collection.count())
+    if candidate_count == 0:
+        return []
     response = collection.query(
         query_embeddings=[vector],
-        n_results=5,
+        n_results=candidate_count,
         include=["metadatas", "documents", "distances"],
     )
     metadatas = response.get("metadatas", [[]])[0] or []
@@ -113,6 +149,8 @@ async def retrieve_raw(question: str, filters: ChatFilters | None) -> list[dict]
             if book is None or not matches_filters(book, filters):
                 continue
             results.append({"metadata": metadata, "document": document or "", "distance": distance, "book": book})
+            if len(results) >= RETRIEVAL_TOP_K:
+                break
         return results
     finally:
         session.close()
@@ -197,34 +235,81 @@ async def words_from_stream(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
 
 
 @router.post("/stream")
-async def stream_chat(request: ChatRequest) -> StreamingResponse:
+async def stream_chat(request: Request, payload: ChatRequest) -> StreamingResponse:
+    enforce_chat_rate_limit(request)
+    address = client_address(request)
+    if not await chat_concurrency_limiter.acquire(address):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Hay demasiadas consultas en curso. Espera un momento.",
+            headers={"Retry-After": "5"},
+        )
+
     async def event_stream() -> AsyncIterator[str]:
         started = time.perf_counter()
+        retrieval_started = time.perf_counter()
+        request_id = getattr(request.state, "request_id", "unknown")
         try:
-            results = await retrieve_context(request.question, request.filters)
+            async with asyncio.timeout(30):
+                results = await retrieve_context(payload.question, payload.filters)
+        except TimeoutError:
+            retrieval_ms = int((time.perf_counter() - retrieval_started) * 1000)
+            logger.warning("RIGO retrieval timed out (request_id=%s, elapsed_ms=%d)", request_id, retrieval_ms)
+            yield sse("metadata", [])
+            yield sse("error", {"message": "La búsqueda tardó demasiado. Intenta de nuevo."})
+            yield sse("done", {"status": "error"})
+            await run_in_threadpool(log_query, [], int((time.perf_counter() - started) * 1000))
+            return
         except Exception:
-            results = []
+            retrieval_ms = int((time.perf_counter() - retrieval_started) * 1000)
+            logger.exception("RIGO retrieval failed (request_id=%s, elapsed_ms=%d)", request_id, retrieval_ms)
+            yield sse("metadata", [])
+            yield sse("error", {"message": "No se pudo consultar el catálogo. Intenta de nuevo."})
+            yield sse("done", {"status": "error"})
+            await run_in_threadpool(log_query, [], int((time.perf_counter() - started) * 1000))
+            return
 
+        retrieval_ms = int((time.perf_counter() - retrieval_started) * 1000)
+        logger.info(
+            "RIGO retrieval completed (request_id=%s, elapsed_ms=%d, result_count=%d)",
+            request_id, retrieval_ms, len(results),
+        )
         books = resolve_books(results)
         yield sse("metadata", books)
 
         if not results:
             yield sse("token", {"token": NO_CONTEXT_MESSAGE})
             yield sse("done", {"status": "finished"})
-            log_query(results, int((time.perf_counter() - started) * 1000))
+            await run_in_threadpool(log_query, results, int((time.perf_counter() - started) * 1000))
             return
 
+        completion_status = "finished"
         try:
             llm = get_llm(settings)
-            async for word in words_from_stream(llm.stream_generate(build_prompt(request.question, results))):
-                yield sse("token", {"token": word})
+            output_chars = 0
+            async with asyncio.timeout(90):
+                async for word in words_from_stream(llm.stream_generate(build_prompt(payload.question, results))):
+                    output_chars += len(word)
+                    if output_chars > 8000:
+                        break
+                    yield sse("token", {"token": word})
+        except TimeoutError:
+            completion_status = "error"
+            logger.warning("RIGO generation timed out (request_id=%s)", request_id)
+            yield sse("error", {"message": "La generación tardó demasiado. Intenta de nuevo."})
         except Exception:
-            yield sse("token", {"token": NO_CONTEXT_MESSAGE})
+            completion_status = "error"
+            logger.exception("RIGO generation failed (request_id=%s)", request_id)
+            yield sse("error", {"message": "No pude completar la respuesta. Intenta de nuevo."})
         finally:
-            yield sse("done", {"status": "finished"})
-            log_query(results, int((time.perf_counter() - started) * 1000))
+            yield sse("done", {"status": completion_status})
+            await run_in_threadpool(log_query, results, int((time.perf_counter() - started) * 1000))
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        background=BackgroundTask(chat_concurrency_limiter.release, address),
+    )
 
 
 

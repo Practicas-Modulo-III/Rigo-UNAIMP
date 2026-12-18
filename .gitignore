@@ -29,3 +29,6 @@ documentacion/
 # Editor / OS
 .DS_Store
 Thumbs.db
+
+# PowerShell cache accidentally generated in the workspace
+Microsoft/Windows/PowerShell/ModuleAnalysisCache

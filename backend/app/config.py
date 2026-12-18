@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     # that leaked into a local .env/chat transcript). Still: set a unique secret per deployment.
     JWT_SECRET_KEY: str = "9fc84c70ba40e03770a530fc29a5b27aea1573b374a37d37e8ca7408a1858021"
     JWT_EXPIRE_MINUTES: int = 60
+    TRUSTED_PROXY_CIDRS: str = "127.0.0.1/32,::1/128,172.16.0.0/12"
 
-    ALLOWED_ORIGINS: str = "http://localhost:5173"
+    ALLOWED_ORIGINS: str = "http://localhost:4952"
 
     @property
     def allowed_origins_list(self) -> list[str]:

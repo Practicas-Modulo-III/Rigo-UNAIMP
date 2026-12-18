@@ -27,11 +27,25 @@ class ShelfNodePayload(BaseModel):
     height: float
 
 
+class RoomFixturePayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    title: str
+    x: float
+    y: float
+    width: float
+    height: float
+    seats: int
+    computers: int
+
+
 class CroquisLayoutPayload(BaseModel):
     version: int
     canvasWidth: float
     canvasHeight: float
     shelves: list[ShelfNodePayload] = Field(default_factory=list)
+    fixtures: list[RoomFixturePayload] = Field(default_factory=list)
 
 
 @router.get("")

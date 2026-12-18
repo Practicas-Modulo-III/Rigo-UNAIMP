@@ -5,6 +5,7 @@ import { ShelfNode } from '../shelf/ShelfNode';
 interface ShelvesLayerProps {
   shelves?: ShelfNodeData[];
   isAdmin?: boolean;
+  schematic?: boolean;
   selectedId?: string | null;
   highlightPasillo?: number | null;
   highlightEstante?: string | null;
@@ -16,6 +17,7 @@ interface ShelvesLayerProps {
 export function ShelvesLayer({
   shelves = [],
   isAdmin = false,
+  schematic = false,
   selectedId = null,
   highlightPasillo = null,
   highlightEstante = null,
@@ -34,6 +36,7 @@ export function ShelvesLayer({
             shelf={shelf}
             isHighlighted={pasilloMatch && estanteMatch}
             isSelected={selectedId === shelf.id}
+            schematic={schematic}
             draggable={isAdmin}
             onSelect={onSelect}
             onSelectShelf={onSelectShelf}

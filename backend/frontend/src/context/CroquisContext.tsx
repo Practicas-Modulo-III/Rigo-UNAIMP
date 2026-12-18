@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 import type { CroquisLayout, ShelfNode } from '@/types';
+import type { RoomFixture } from '@/components/croquis/roomFixtures';
 import { useCroquis } from '@/hooks/useCroquis';
 import { useCroquisPersistence } from '@/hooks/useCroquisPersistence';
 import { getToken, useAuthToken } from '@/services/auth';
@@ -7,11 +8,17 @@ import { getToken, useAuthToken } from '@/services/auth';
 interface CroquisContextValue {
   layout: CroquisLayout;
   shelves: ShelfNode[];
+  fixtures: RoomFixture[];
   selectedId: string | null;
   isAdmin: boolean;
   isDirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void;
+  redo: () => void;
   setSelected: (id: string | null) => void;
   updateShelf: (id: string, updates: Partial<ShelfNode>) => void;
+  updateFixture: (id: string, updates: Partial<RoomFixture>) => void;
   addShelf: (shelf: Omit<ShelfNode, 'id'>) => string;
   deleteShelf: (id: string) => void;
   loadLayout: () => CroquisLayout;

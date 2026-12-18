@@ -8,8 +8,6 @@ const CURRENT_YEAR = new Date().getFullYear();
 
 const selectCls =
   'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white';
-const numberCls =
-  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 const labelCls = 'text-xs font-medium text-slate-500 dark:text-slate-400';
 
 interface AdvancedSearchFiltersProps {
@@ -21,18 +19,20 @@ interface AdvancedSearchFiltersProps {
 export function AdvancedSearchFilters({ filters, onFiltersChange, onClose }: AdvancedSearchFiltersProps) {
   const { names: categoryNames } = useCategories();
   const update = (patch: Partial<SearchFilters>) => onFiltersChange({ ...filters, ...patch });
+  const yearRangeError = [filters.yearStart, filters.yearEnd].some((year) => year !== null && (year < 1900 || year > CURRENT_YEAR))
+    ? `Ingresa años entre 1900 y ${CURRENT_YEAR}.`
+    : filters.yearStart !== null && filters.yearEnd !== null && filters.yearStart > filters.yearEnd
+      ? 'El año “desde” no puede ser mayor que el año “hasta”.'
+      : null;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
           <Filter className="h-4 w-4 shrink-0" />
-          <span className="text-xs font-bold uppercase tracking-widest">Parámetros de búsqueda vectorial (ChromaDB)</span>
+          <span className="text-xs font-bold uppercase tracking-widest">Filtros avanzados</span>
         </div>
         <div className="flex shrink-0 items-center gap-3">
-          <span className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-            {filters.yearStart} <span className="text-slate-400 dark:text-slate-500">—</span> {filters.yearEnd}
-          </span>
           {onClose ? (
             <button
               type="button"
@@ -81,21 +81,24 @@ export function AdvancedSearchFilters({ filters, onFiltersChange, onClose }: Adv
               type="number"
               min={1900}
               max={CURRENT_YEAR}
-              value={filters.yearStart}
-              onChange={(e) => update({ yearStart: Number(e.target.value) })}
-              className={numberCls}
+              value={filters.yearStart ?? ''}
+              onChange={(e) => update({ yearStart: e.target.value === '' ? null : Number(e.target.value) })}
+              className={selectCls}
+              placeholder="Desde"
               aria-label="Año desde"
             />
             <input
               type="number"
               min={1900}
               max={CURRENT_YEAR}
-              value={filters.yearEnd}
-              onChange={(e) => update({ yearEnd: Number(e.target.value) })}
-              className={numberCls}
+              value={filters.yearEnd ?? ''}
+              onChange={(e) => update({ yearEnd: e.target.value === '' ? null : Number(e.target.value) })}
+              className={selectCls}
+              placeholder="Hasta"
               aria-label="Año hasta"
             />
           </div>
+          {yearRangeError ? <p className="text-xs text-rose-600 dark:text-rose-400">{yearRangeError}</p> : null}
         </div>
       </div>
     </div>

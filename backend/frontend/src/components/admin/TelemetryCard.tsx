@@ -94,7 +94,7 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
     color?: string;
     trend?: 'up' | 'down' | 'stable';
   }) => (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4">
+    <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Icon className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
@@ -106,8 +106,8 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
           </span>
         )}
       </div>
-      <div className="mt-2 flex items-baseline gap-1">
-        <span className={`text-2xl font-bold ${color}`}>{value}</span>
+      <div className="mt-2 flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
+        <span className={`${label === 'Plataforma' ? 'min-w-0 text-base leading-snug [overflow-wrap:anywhere]' : 'text-2xl'} font-bold ${color}`}>{value}</span>
         {unit && <span className="text-sm text-slate-400 dark:text-slate-500">{unit}</span>}
       </div>
     </div>
@@ -161,17 +161,19 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
   const memTotalGb = metrics.memory.total_mb / 1024;
   const diskUsedGb = metrics.disk.total_gb - metrics.disk.free_gb;
   const ollamaOk = metrics.ollama_status.available;
-  const chromaStatus = metrics.vector_provider === 'chroma' ? 'connected' : 'disconnected';
-  const pineconeStatus = metrics.vector_provider === 'pinecone' ? 'connected' : 'disconnected';
+  // Solo se muestra el almacén vectorial activo: Pinecone es la Opción A opcional y en la
+  // Opción B desplegada (Chroma en la VM) nunca se usa, así que listarlo como "Disconnected"
+  // parecía una falla.
+  const vectorStoreName = metrics.vector_provider === 'pinecone' ? 'Pinecone' : 'ChromaDB';
 
   return (
     <div className="rounded-2xl bg-white border border-slate-200 dark:bg-slate-950 dark:border-slate-800 overflow-hidden">
-      <div className="border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 dark:border-slate-800 sm:px-6">
         <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
           <Activity className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
           Telemetría del Sistema
         </h2>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           <span className="text-sm text-slate-500 dark:text-slate-400">Actualizado: {new Date().toLocaleTimeString('es-PE')}</span>
           <button
             onClick={fetchMetrics}
@@ -183,7 +185,7 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
         </div>
       </div>
 
-      <div className="p-6 space-y-6">
+      <div className="space-y-6 p-4 sm:p-6">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             icon={Cpu}
@@ -218,7 +220,7 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
             <Server className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             Servicios Críticos
           </h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div className="flex items-center gap-3 p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
               <div className="flex-shrink-0">{getStatusIcon(ollamaOk ? 'running' : 'error')}</div>
               <div>
@@ -227,17 +229,10 @@ export function TelemetryCard({ authToken, autoRefresh = true, refreshInterval =
               </div>
             </div>
             <div className="flex items-center gap-3 p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <div className="flex-shrink-0">{getStatusIcon(chromaStatus)}</div>
+              <div className="flex-shrink-0">{getStatusIcon('connected')}</div>
               <div>
-                <p className="font-medium text-slate-900 dark:text-white">ChromaDB</p>
-                <p className="text-sm text-slate-500 dark:text-slate-400 capitalize">{chromaStatus}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <div className="flex-shrink-0">{getStatusIcon(pineconeStatus)}</div>
-              <div>
-                <p className="font-medium text-slate-900 dark:text-white">Pinecone</p>
-                <p className="text-sm text-slate-500 dark:text-slate-400 capitalize">{pineconeStatus}</p>
+                <p className="font-medium text-slate-900 dark:text-white">{vectorStoreName}</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Almacén vectorial activo</p>
               </div>
             </div>
             <div className="flex items-center gap-3 p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">

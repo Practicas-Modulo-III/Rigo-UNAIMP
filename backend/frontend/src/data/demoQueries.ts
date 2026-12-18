@@ -12,7 +12,6 @@ export const SUGGESTED_QUESTIONS: string[] = [
   '¿Qué libro tienen sobre técnicas mixtas?',
   'Busco una biografía de Giotto.',
   '¿Tienen tesis sobre pintura mural piurana?',
-  '¿Qué obras hay de Ignacio Merino?',
   '¿Dónde hallo información sobre los sombreros de paja toquilla?',
   '¿Qué libro tienen sobre escultura virreinal?',
   '¿Tienen algo sobre la historia de Piura?',

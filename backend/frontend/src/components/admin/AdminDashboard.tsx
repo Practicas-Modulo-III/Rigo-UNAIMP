@@ -19,36 +19,44 @@ interface AdminDashboardProps {
   onNavigate: (section: AdminSection) => void;
 }
 
-const initialData: DashboardData = { books: 0, available: 0, queued: 0, processing: 0, vectors: null, mode: null };
-
 export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
-  const [data, setData] = useState<DashboardData>(initialData);
+  const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [managingCategories, setManagingCategories] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const [inventoryResponse, logsResponse, metricsResponse] = await Promise.all([
         apiFetch('/api/inventory/'),
         apiFetch('/api/documents/logs'),
         apiFetch('/api/system/metrics'),
       ]);
-      const inventory = inventoryResponse.ok ? await inventoryResponse.json() as { total?: number; items?: Array<{ status: string }> } : null;
-      const logs = logsResponse.ok ? await logsResponse.json() as { logs?: Array<{ status: string }> } : null;
-      const metrics = metricsResponse.ok ? await metricsResponse.json() as { total_vectors?: number; mode?: string } : null;
-      const items = inventory?.items ?? [];
-      const ingestion = logs?.logs ?? [];
+      if (!inventoryResponse.ok || !logsResponse.ok || !metricsResponse.ok) {
+        throw new Error('Una o más consultas del panel no respondieron correctamente.');
+      }
+      const inventory = await inventoryResponse.json() as { total?: number; items?: Array<{ status: string }> };
+      const logs = await logsResponse.json() as { logs?: Array<{ status: string }> };
+      const metrics = await metricsResponse.json() as { total_vectors?: number; mode?: string };
+      if (typeof inventory.total !== 'number' || !Array.isArray(inventory.items) || !Array.isArray(logs.logs) || typeof metrics.total_vectors !== 'number') {
+        throw new Error('El servidor devolvió datos incompletos para el panel.');
+      }
+      const items = inventory.items;
+      const ingestion = logs.logs;
       setData({
-        books: inventory?.total ?? items.length,
+        books: inventory.total,
         available: items.filter((item) => item.status === 'available').length,
         queued: ingestion.filter((entry) => entry.status === 'queued').length,
         processing: ingestion.filter((entry) => entry.status === 'processing').length,
-        vectors: metrics?.total_vectors ?? null,
-        mode: metrics?.mode ?? null,
+        vectors: metrics.total_vectors,
+        mode: metrics.mode ?? null,
       });
       setUpdatedAt(new Date());
+    } catch (fetchError) {
+      setError(fetchError instanceof Error ? fetchError.message : 'No se pudo cargar el resumen.');
     } finally {
       setLoading(false);
     }
@@ -57,10 +65,10 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const cards = [
-    { label: 'Ejemplares indexados', value: data.books, detail: 'Catálogo bibliográfico', icon: BookOpen, tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300' },
-    { label: 'Disponibles', value: data.available, detail: 'Listos para consulta', icon: CheckCircle2, tone: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' },
-    { label: 'En cola de ingesta', value: data.queued + data.processing, detail: data.processing ? `${data.processing} procesándose ahora` : 'Sin tareas en proceso', icon: ScanLine, tone: 'bg-amber-500/10 text-amber-600 dark:text-amber-300' },
-    { label: 'Vectores RAG', value: data.vectors ?? '—', detail: 'nomic-embed-text · 768 dim.', icon: Sparkles, tone: 'bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300' },
+    { label: 'Ejemplares indexados', value: data?.books ?? '—', detail: 'Catálogo bibliográfico', icon: BookOpen, tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300' },
+    { label: 'Disponibles', value: data?.available ?? '—', detail: 'Listos para consulta', icon: CheckCircle2, tone: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' },
+    { label: 'En cola de ingesta', value: data ? data.queued + data.processing : '—', detail: data?.processing ? `${data.processing} procesándose ahora` : data ? 'Sin tareas en proceso' : 'Estado no disponible', icon: ScanLine, tone: 'bg-amber-500/10 text-amber-600 dark:text-amber-300' },
+    { label: 'Vectores RAG', value: data?.vectors ?? '—', detail: 'nomic-embed-text · 768 dim.', icon: Sparkles, tone: 'bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300' },
   ];
 
   return (
@@ -73,14 +81,21 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
             <p className="mt-2 text-sm leading-6 text-slate-200 sm:text-base">Gestione el catálogo, las digitalizaciones y la ubicación física de los fondos de la UNA Piura desde un solo lugar.</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-2 rounded-lg bg-slate-950/30 px-3 py-2 text-xs font-medium text-slate-100"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" /> {data.mode === 'on-premise' ? 'Modo local activo' : data.mode === 'cloud' ? 'Modo cloud activo' : 'Sistema conectado'}</span>
+            <span className="inline-flex items-center gap-2 rounded-lg bg-slate-950/30 px-3 py-2 text-xs font-medium text-slate-100"><span className={'h-2 w-2 rounded-full ' + (data ? 'bg-emerald-400' : 'bg-amber-400')} /> {data?.mode === 'on-premise' ? 'Modo local activo' : data?.mode === 'cloud' ? 'Modo cloud activo' : data ? 'Modo no informado' : loading ? 'Consultando sistema' : 'Estado no disponible'}</span>
             <button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-white px-3.5 py-2 text-sm font-bold text-[#09324e] transition hover:bg-emerald-50 disabled:opacity-60"><RefreshCw className={'h-4 w-4 ' + (loading ? 'animate-spin' : '')} /> Actualizar</button>
           </div>
         </div>
       </div>
 
+      {error ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-3 text-sm text-rose-700 dark:text-rose-300" role="alert">
+          <span>{data ? `No se pudo actualizar; se conserva la última lectura. ${error}` : error}</span>
+          <button type="button" onClick={() => void refresh()} disabled={loading} className="rounded-lg border border-current px-3 py-1.5 font-semibold disabled:opacity-50">Reintentar</button>
+        </div>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(({ label, value, detail, icon: Icon, tone }) => <article key={label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900"><div className="flex items-start justify-between"><div><p className="text-sm font-medium text-slate-500 dark:text-slate-400">{label}</p><p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{loading ? '…' : value}</p></div><span className={'rounded-xl p-3 ' + tone}><Icon className="h-5 w-5" /></span></div><p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{detail}</p></article>)}
+        {cards.map(({ label, value, detail, icon: Icon, tone }) => <article key={label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900"><div className="flex items-start justify-between"><div><p className="text-sm font-medium text-slate-500 dark:text-slate-400">{label}</p><p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{loading && !data ? '…' : value}</p></div><span className={'rounded-xl p-3 ' + tone}><Icon className="h-5 w-5" /></span></div><p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{detail}</p></article>)}
       </div>
 
       <QueryStatsCard onViewReport={() => onNavigate('telemetry')} />
@@ -108,7 +123,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">Catálogo disponible</p>
                 <p className="mt-0.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  <span className="font-bold text-slate-700 dark:text-slate-200">{loading ? '…' : data.books}</span> registros listos para consulta en kiosco.
+                  <span className="font-bold text-slate-700 dark:text-slate-200">{loading && !data ? '…' : data ? data.books : '—'}</span> {data ? 'registros listos para consulta en kiosco.' : error ? 'No fue posible consultar el catálogo.' : 'Consultando catálogo…'}
                 </p>
               </div>
             </div>
@@ -118,9 +133,9 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">Procesamiento asíncrono</p>
                 <p className="mt-0.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  {data.queued + data.processing > 0
+                  {data && data.queued + data.processing > 0
                     ? `${data.queued + data.processing} documento(s) indexándose en segundo plano.`
-                    : 'Sin documentos en cola; el kiosco permanece disponible.'}
+                    : data ? 'Sin documentos en cola; el kiosco permanece disponible.' : error ? 'Estado de ingesta no disponible.' : 'Consultando estado de ingesta…'}
                 </p>
               </div>
             </div>
@@ -128,7 +143,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
           <p className="mt-5 flex items-center gap-2 border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
             <span className={'h-1.5 w-1.5 shrink-0 rounded-full ' + (updatedAt ? 'bg-emerald-500' : 'animate-pulse bg-amber-500')} />
-            {updatedAt ? `Última lectura: ${updatedAt.toLocaleTimeString('es-PE')}` : 'Conectando con el servidor…'}
+            {updatedAt ? `Última lectura: ${updatedAt.toLocaleTimeString('es-PE')}` : error ? 'No hay una lectura disponible.' : 'Conectando con el servidor…'}
           </p>
         </article>
       </div>

@@ -15,6 +15,7 @@ from app.services.embeddings_factory import get_embeddings
 
 # Shared collection with chat retrieval (chat.py COLLECTION_NAME = "rigo_biblioteca_docs").
 COLLECTION_NAME = "rigo_biblioteca_docs"
+_ingestion_lock = asyncio.Lock()
 MIN_CHARS = 40
 CHUNK_SIZE = 700
 CHUNK_OVERLAP = 120
@@ -182,7 +183,23 @@ def _metadata_placeholder(payload: dict) -> dict:
     }
 
 
+def _delete_stale_catalog_vectors(collection, catalog_code: str, keep_ids: set[str]) -> None:
+    """Remove older catalog vectors only after the replacement has been fully written."""
+    existing = collection.get(where={"catalog_code": catalog_code}, include=["metadatas"])
+    stale_ids = [vector_id for vector_id in existing.get("ids", []) if vector_id not in keep_ids]
+    if stale_ids:
+        collection.delete(ids=stale_ids)
+
+
 async def process_pdf_ingestion(log_id: int, path: str) -> None:
+    # Chroma replacement is catalog-scoped but cleanup runs after writing. Serialize
+    # this single-process worker so overlapping uploads cannot delete each other's
+    # in-progress version. Chat remains available because CPU/disk work uses to_thread.
+    async with _ingestion_lock:
+        await _process_pdf_ingestion_locked(log_id, path)
+
+
+async def _process_pdf_ingestion_locked(log_id: int, path: str) -> None:
     """Real async PDF/OCR ingestion, safe to schedule via FastAPI BackgroundTasks."""
     session = SessionLocal()
     try:
@@ -204,12 +221,16 @@ async def process_pdf_ingestion(log_id: int, path: str) -> None:
         # la ficha: RIGO puede sugerirlo y decir dónde está, pero nunca cita contenido que no tiene.
         if not path or not Path(path).exists():
             holder = _metadata_placeholder(payload)
+            metadata_id = f"{catalog_code}_v{log_id}_metadata"
             await asyncio.to_thread(
-                collection.add,
-                ids=[f"{catalog_code}_metadata"],
+                collection.upsert,
+                ids=[metadata_id],
                 embeddings=[await embedder.embed(holder["_document"])],
                 documents=[holder["_document"]],
                 metadatas=[{k: v for k, v in holder.items() if k != "_document"}],
+            )
+            await asyncio.to_thread(
+                _delete_stale_catalog_vectors, collection, catalog_code, {metadata_id}
             )
             log.status = "metadata_only"
             log.detail = (
@@ -248,6 +269,7 @@ async def process_pdf_ingestion(log_id: int, path: str) -> None:
         }
 
         indexed = 0
+        new_vector_ids: set[str] = set()
         for page_number, page_text in pages:
             chunks = _split_chunks(page_text)
             if not chunks:
@@ -258,15 +280,24 @@ async def process_pdf_ingestion(log_id: int, path: str) -> None:
             metadatas: list[dict] = []
             for seq, chunk in chunks:
                 embeddings.append(await _embed_chunk(embedder, chunk))
-                ids.append(f"{catalog_code}_p{page_number}_s{seq}")
+                ids.append(f"{catalog_code}_v{log_id}_p{page_number}_s{seq}")
                 documents.append(chunk)
                 metadatas.append({**base_metadata, "page": page_number})
-            # Una escritura por página en vez de una por fragmento: cada `add` toca disco y
-            # reconstruye el índice HNSW, así que en lote es mucho más barato y no bloquea el loop.
+            # Una escritura por página en vez de una por fragmento reduce I/O; to_thread
+            # mantiene el event loop disponible mientras Chroma persiste el lote.
             await asyncio.to_thread(
-                collection.add, ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas
+                collection.upsert, ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas
             )
+            new_vector_ids.update(ids)
             indexed += len(ids)
+
+        if not new_vector_ids:
+            raise ExtractionError("No se generaron fragmentos indexables; se conserva la versión anterior.")
+        # Versioned IDs keep the previous index queryable if extraction/embedding fails.
+        # Delete older versions only after every page in this ingestion was written.
+        await asyncio.to_thread(
+            _delete_stale_catalog_vectors, collection, catalog_code, new_vector_ids
+        )
 
         summary = f"{len(pages)} páginas extraídas, {indexed} fragmentos indexados ({settings.vector_provider})"
         if suspicious:

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type { ShelfNode } from '@/types';
 
@@ -16,6 +16,10 @@ const label = 'text-xs font-medium text-slate-500 dark:text-slate-400';
 
 export function ShelfEditorPanel({ shelf, onChange, onDelete, onClose }: ShelfEditorPanelProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [shelf.id]);
 
   const update = (updates: Partial<ShelfNode>) => onChange(shelf.id, updates);
 
@@ -64,9 +68,11 @@ export function ShelfEditorPanel({ shelf, onChange, onDelete, onClose }: ShelfEd
             <span className={label}>Pasillo</span>
             <input
               type="number"
+              min={0}
+              max={3}
               className={field}
               value={shelf.pasillo}
-              onChange={(e) => update({ pasillo: Number(e.target.value) })}
+              onChange={(e) => update({ pasillo: Math.min(3, Math.max(0, Number(e.target.value))) })}
             />
           </label>
           <label className="block space-y-1">
@@ -107,6 +113,7 @@ export function ShelfEditorPanel({ shelf, onChange, onDelete, onClose }: ShelfEd
             <input
               type="number"
               min={20}
+              max={960}
               className={field}
               value={Math.round(shelf.width)}
               onChange={(e) => update({ width: Math.max(20, Number(e.target.value)) })}
@@ -117,6 +124,7 @@ export function ShelfEditorPanel({ shelf, onChange, onDelete, onClose }: ShelfEd
             <input
               type="number"
               min={20}
+              max={804}
               className={field}
               value={Math.round(shelf.height)}
               onChange={(e) => update({ height: Math.max(20, Number(e.target.value)) })}
@@ -130,7 +138,7 @@ export function ShelfEditorPanel({ shelf, onChange, onDelete, onClose }: ShelfEd
             <button type="button" onClick={() => setConfirmDelete(false)} className="rounded px-2 py-1 text-xs text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800">
               Cancelar
             </button>
-            <button type="button" onClick={() => onDelete(shelf.id)} className="rounded bg-rose-500 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-400">
+            <button type="button" onClick={() => { onDelete(shelf.id); setConfirmDelete(false); }} className="rounded bg-rose-500 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-400">
               Confirmar
             </button>
           </div>

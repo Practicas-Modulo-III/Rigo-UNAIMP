@@ -44,6 +44,7 @@ export function InventoryTable({ authToken }: InventoryTableProps) {
   const { names: categoryNames } = useCategories();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Partial<InventoryItem>>({});
@@ -52,13 +53,19 @@ export function InventoryTable({ authToken }: InventoryTableProps) {
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   const fetchInventory = useCallback(async () => {
-    if (!authToken) return;
+    if (!authToken) {
+      setLoadError('La sesión administrativa no está disponible.');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiFetch('/api/inventory/');
-      if (res.ok) {
-        const data = await res.json() as { items?: InventoryApiItem[] };
-        setItems((data.items ?? []).map((item) => ({
+      if (!res.ok) throw new Error(`El servidor respondió con HTTP ${res.status}.`);
+      const data = await res.json() as { items?: InventoryApiItem[] };
+      if (!Array.isArray(data.items)) throw new Error('El servidor devolvió un inventario incompleto.');
+      setItems(data.items.map((item) => ({
           code: item.catalog_code,
           title: item.title,
           author: item.author,
@@ -71,9 +78,8 @@ export function InventoryTable({ authToken }: InventoryTableProps) {
           quantity: item.quantity ?? 1,
           status: item.status,
         })));
-      }
-    } catch {
-      // ignore
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'No se pudo cargar el inventario.');
     } finally {
       setLoading(false);
     }
@@ -209,6 +215,13 @@ export function InventoryTable({ authToken }: InventoryTableProps) {
         </div>
       )}
 
+      {loadError && items.length > 0 ? (
+        <div className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300" role="alert">
+          <span>No se pudo actualizar. Se conserva la lista anterior. {loadError}</span>
+          <button type="button" onClick={() => void fetchInventory()} disabled={loading} className="rounded-lg border border-current px-3 py-1.5 font-semibold disabled:opacity-50">Reintentar</button>
+        </div>
+      ) : null}
+
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -229,6 +242,13 @@ export function InventoryTable({ authToken }: InventoryTableProps) {
               <tr>
                 <td className="px-4 py-8 text-center text-slate-400 dark:text-slate-500" colSpan={9}>
                   <Loader2 className="mx-auto h-6 w-6 animate-spin text-emerald-600 dark:text-emerald-400" />
+                </td>
+              </tr>
+            ) : loadError && items.length === 0 ? (
+              <tr>
+                <td className="px-4 py-8 text-center text-rose-600 dark:text-rose-400" colSpan={9}>
+                  <p>{loadError}</p>
+                  <button type="button" onClick={() => void fetchInventory()} className="mt-3 rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-slate-950">Reintentar carga</button>
                 </td>
               </tr>
             ) : items.length === 0 ? (

@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Stage } from 'react-konva';
 import { MapPin } from 'lucide-react';
 import type { ShelfNode } from '@/types';
-import { FloorLayer } from './layers/FloorLayer';
+import type { RoomFixture } from './roomFixtures';
+import { ROOM_FIXTURES } from './roomFixtures';
+import { EditableFloorLayer } from './layers/EditableFloorLayer';
+import { FurnitureLayer } from './layers/FurnitureLayer';
 import { ShelvesLayer } from './layers/ShelvesLayer';
 import { LabelsLayer } from './layers/LabelsLayer';
 import { INITIAL_SHELVES, PASILLOS_CONFIG } from './initialLayout';
@@ -12,6 +15,7 @@ const CANVAS_HEIGHT = 804;
 
 interface CroquisViewerProps {
   shelves?: ShelfNode[];
+  fixtures?: RoomFixture[];
   highlightPasillo?: number | null;
   highlightEstante?: string | null;
   onSelectShelf?: (pasillo: number, estante: string, category: string) => void;
@@ -23,6 +27,7 @@ interface PasilloPin {
   topPercent: number;
   color: string;
   label: string;
+  fullLabel: string;
 }
 
 /** Centro del bounding box de las secciones de cada pasillo, en porcentaje del lienzo (960x804) — permite anclar el indicador HTML sobre el canvas Konva sin recalcular en cada resize. */
@@ -35,12 +40,23 @@ function computePins(shelves: ShelfNode[]): PasilloPin[] {
       const minY = Math.min(...group.map((s) => s.y));
       const maxX = Math.max(...group.map((s) => s.x + s.width));
       const maxY = Math.max(...group.map((s) => s.y + s.height));
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      // Mantén los rótulos en los pasillos libres, no encima de los lomos de los libros.
+      const pinPosition = config.numero === 1
+        ? { x: maxX + 54, y: centerY + 58 }
+        : config.numero === 2
+          ? { x: centerX - 118, y: maxY + 122 }
+          : config.numero === 3
+            ? { x: minX - 109, y: centerY - 27 }
+            : { x: centerX, y: centerY };
       return {
         pasillo: config.numero,
-        leftPercent: ((minX + maxX) / 2 / CANVAS_WIDTH) * 100,
-        topPercent: ((minY + maxY) / 2 / CANVAS_HEIGHT) * 100,
+        leftPercent: (pinPosition.x / CANVAS_WIDTH) * 100,
+        topPercent: (pinPosition.y / CANVAS_HEIGHT) * 100,
         color: config.color,
-        label: `Pasillo ${config.numero}: ${config.shortLabel}`,
+        label: `Pasillo ${config.numero}`,
+        fullLabel: `Pasillo ${config.numero}: ${config.shortLabel}`,
       };
     })
     .filter((pin): pin is PasilloPin => pin !== null);
@@ -48,6 +64,7 @@ function computePins(shelves: ShelfNode[]): PasilloPin[] {
 
 export function CroquisViewer({
   shelves,
+  fixtures = ROOM_FIXTURES,
   highlightPasillo = null,
   highlightEstante = null,
   onSelectShelf,
@@ -79,9 +96,11 @@ export function CroquisViewer({
             se ve "incompleto" en pantallas angostas. Al escalar el propio Stage, canvas y
             contenedor miden exactamente lo mismo y no hay recorte. */}
         <Stage width={CANVAS_WIDTH * scale} height={CANVAS_HEIGHT * scale} scaleX={scale} scaleY={scale} style={{ display: 'block' }}>
-          <FloorLayer />
+          <EditableFloorLayer />
+          <FurnitureLayer fixtures={fixtures} editable={false} />
           <ShelvesLayer
             shelves={data}
+            schematic
             highlightPasillo={highlightPasillo}
             highlightEstante={highlightEstante}
             onSelectShelf={onSelectShelf}
@@ -93,11 +112,12 @@ export function CroquisViewer({
           const isActive = highlightPasillo === pin.pasillo;
           // Las estanterías de pared quedan pegadas al borde: si centráramos siempre el
           // indicador, la mitad se saldría del lienzo y overflow-hidden la recortaría.
-          const anchor =
-            pin.leftPercent < 20 ? 'translate-x-0' : pin.leftPercent > 80 ? '-translate-x-full' : '-translate-x-1/2';
+          const anchor = pin.pasillo === 1 ? 'translate-x-0' : '-translate-x-1/2';
           return (
             <span
               key={pin.pasillo}
+              title={pin.fullLabel}
+              aria-label={pin.fullLabel}
               className={
                 'pointer-events-none absolute inline-flex -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold shadow-lg ring-1 ring-inset transition-all ' +
                 anchor +

@@ -1,15 +1,10 @@
 ﻿import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { lazy, Suspense, useLayoutEffect } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, ArrowLeft, BookOpen, Columns2, FileUp, KeyRound, LayoutDashboard, LogOut, Map, MapPinned, Menu, MessageSquare, Search, Send, SlidersHorizontal, X } from 'lucide-react';
-import { AdminDashboard } from '@/components/admin/AdminDashboard';
+import { Activity, ArrowLeft, BookOpen, Columns2, FileUp, KeyRound, LayoutDashboard, LogOut, Map, MapPinned, Menu, MessageSquare, Redo2, Search, Send, SlidersHorizontal, ThumbsUp, Undo2, X } from 'lucide-react';
 import { Header } from '@/components/common/Header';
-import { PDFIngestionModal } from '@/components/admin/PDFIngestionModal';
-import { InventoryTable } from '@/components/admin/InventoryTable';
-import { TelemetryCard } from '@/components/admin/TelemetryCard';
-import { VectorInspectorModal } from '@/components/admin/VectorInspectorModal';
-import { CredentialsPanel } from '@/components/admin/CredentialsPanel';
-import { CroquisEditor } from '@/components/croquis/CroquisEditor';
+import { PrivacyNotice } from '@/components/common/PrivacyNotice';
 import { AdvancedSearchFilters } from '@/components/kiosk/AdvancedSearchFilters';
 import { ChatMessageList } from '@/components/kiosk/ChatMessageList';
 import { LibraryCroquisViewer } from '@/components/kiosk/LibraryCroquisViewer';
@@ -22,15 +17,25 @@ import { apiFetch } from '@/services/api';
 import { setToken, useAuthToken } from '@/services/auth';
 import type { BookDoc, SearchFilters } from '@/types';
 
-const initialFilters: SearchFilters = { category: 'Todas', pasillo: 'Todos', yearStart: 1900, yearEnd: 2030 };
-type AdminTab = 'dashboard' | 'ingestion' | 'inventory' | 'telemetry' | 'croquis' | 'vector-inspector' | 'credentials';
+const initialFilters: SearchFilters = { category: 'Todas', pasillo: 'Todos', yearStart: 1900, yearEnd: new Date().getFullYear() };
+type AdminTab = 'dashboard' | 'ingestion' | 'inventory' | 'telemetry' | 'croquis' | 'vector-inspector' | 'feedback' | 'credentials';
 type ViewMode = 'chat' | 'croquis' | 'split';
 
 const SUGGESTIONS = SUGGESTED_QUESTIONS;
 
+// Los módulos administrativos no forman parte de la carga inicial del kiosco.
+const AdminDashboard = lazy(() => import('@/components/admin/AdminDashboard').then((module) => ({ default: module.AdminDashboard })));
+const PDFIngestionModal = lazy(() => import('@/components/admin/PDFIngestionModal').then((module) => ({ default: module.PDFIngestionModal })));
+const InventoryTable = lazy(() => import('@/components/admin/InventoryTable').then((module) => ({ default: module.InventoryTable })));
+const TelemetryCard = lazy(() => import('@/components/admin/TelemetryCard').then((module) => ({ default: module.TelemetryCard })));
+const VectorInspectorModal = lazy(() => import('@/components/admin/VectorInspectorModal').then((module) => ({ default: module.VectorInspectorModal })));
+const CredentialsPanel = lazy(() => import('@/components/admin/CredentialsPanel').then((module) => ({ default: module.CredentialsPanel })));
+const FeedbackPanel = lazy(() => import('@/components/admin/FeedbackPanel').then((module) => ({ default: module.FeedbackPanel })));
+const CroquisEditor = lazy(() => import('@/components/croquis/CroquisEditor').then((module) => ({ default: module.CroquisEditor })));
+
 function KioskPage() {
   const { messages, isStreaming, sendMessage, clear } = useRigoChat();
-  const { shelves } = useCroquisContext();
+  const { shelves, fixtures } = useCroquisContext();
   const [filters, setFilters] = useState<SearchFilters>(initialFilters);
   const [question, setQuestion] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('chat');
@@ -40,15 +45,29 @@ function KioskPage() {
   const [isPdfOpen, setIsPdfOpen] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const suggestionsRef = useRef<HTMLDivElement>(null);
+  const suggestionsMeasureRef = useRef<HTMLDivElement>(null);
+  const [visibleSuggestionCount, setVisibleSuggestionCount] = useState(SUGGESTIONS.length);
   const highlight = useMemo(() => [...messages].reverse().find((message) => message.sender === 'rigo' && message.highlightedPasillo), [messages]);
   const pasillo = selectedBook?.location.pasillo ?? highlight?.highlightedPasillo ?? null;
   const estante = selectedBook?.location.estante ?? highlight?.highlightedEstante ?? null;
+  const invalidYearRange = (filters.yearStart !== null && (filters.yearStart < 1900 || filters.yearStart > new Date().getFullYear()))
+    || (filters.yearEnd !== null && (filters.yearEnd < 1900 || filters.yearEnd > new Date().getFullYear()))
+    || (filters.yearStart !== null && filters.yearEnd !== null && filters.yearStart > filters.yearEnd);
   const handleViewLocation = (book: BookDoc) => { setSelectedBook(book); setIsQrOpen(true); };
+  const closeQr = () => { setIsQrOpen(false); setSelectedBook(null); };
   const handleViewPdf = (book: BookDoc) => { setPdfBook(book); setIsPdfOpen(true); };
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void sendMessage(question, filters);
-    setQuestion('');
+    if (invalidYearRange) return;
+    const submittedQuestion = question;
+    const succeeded = await sendMessage(submittedQuestion, filters);
+    if (succeeded) setQuestion((current) => current === submittedQuestion ? '' : current);
+  };
+  const retryQuestion = async (text: string, responseId: number) => {
+    if (invalidYearRange) return;
+    const succeeded = await sendMessage(text, filters, responseId);
+    if (succeeded) setQuestion((current) => current === text ? '' : current);
   };
   const viewButton = (mode: ViewMode, label: string, Icon: LucideIcon, displayClassName = 'inline-flex') => (
     <button
@@ -57,7 +76,7 @@ function KioskPage() {
       onClick={() => setViewMode(mode)}
       className={
         displayClassName +
-        ' items-center gap-2 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ' +
+        ' min-h-11 items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition-colors ' +
         (viewMode === mode ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white')
       }
     >
@@ -66,11 +85,10 @@ function KioskPage() {
     </button>
   );
 
-  // "Vista Dividida" no cabe bien en pantallas angostas (chat + croquis lado a lado se ven
-  // apretados y con scroll horizontal) — se oculta el botón y, si el usuario ya la tenía
-  // seleccionada al achicar la ventana, se cae de vuelta a "Solo Chat".
+  // La vista dividida necesita el ancho lg porque el croquis usa una columna de 26rem.
+  // Si la ventana se estrecha, vuelve a Solo Chat para evitar una vista partida apilada.
   useEffect(() => {
-    const mobileQuery = window.matchMedia('(max-width: 639px)');
+    const mobileQuery = window.matchMedia('(max-width: 1023px)');
     const handleChange = (event: MediaQueryListEvent | MediaQueryList) => {
       if (event.matches) setViewMode((current) => (current === 'split' ? 'chat' : current));
     };
@@ -78,26 +96,51 @@ function KioskPage() {
     mobileQuery.addEventListener('change', handleChange);
     return () => mobileQuery.removeEventListener('change', handleChange);
   }, []);
-  return (
-    <div className="flex min-h-screen flex-col bg-slate-50 transition-colors duration-300 dark:bg-slate-950">
-      <Header kiosk />
+  useLayoutEffect(() => {
+    const row = suggestionsRef.current;
+    const measureRow = suggestionsMeasureRef.current;
+    if (!row || !measureRow) return;
 
-      <div className="border-b border-slate-200 bg-white transition-colors duration-300 dark:border-slate-800 dark:bg-slate-900">
+    const updateVisibleSuggestions = () => {
+      const availableWidth = row.clientWidth;
+      const gap = Number.parseFloat(getComputedStyle(measureRow).columnGap) || 0;
+      let usedWidth = 0;
+      let count = 0;
+      for (const child of Array.from(measureRow.children)) {
+        const chipWidth = child.getBoundingClientRect().width;
+        const nextWidth = usedWidth + (count > 0 ? gap : 0) + chipWidth;
+        if (nextWidth > availableWidth) break;
+        usedWidth = nextWidth;
+        count += 1;
+      }
+      setVisibleSuggestionCount(count);
+    };
+
+    updateVisibleSuggestions();
+    const observer = new ResizeObserver(updateVisibleSuggestions);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div className="flex h-dvh min-h-[32rem] flex-col overflow-hidden bg-slate-50 transition-colors duration-300 dark:bg-slate-950">
+      <div className="shrink-0"><Header kiosk /></div>
+
+      <div className="shrink-0 border-b border-slate-200 bg-white transition-colors duration-300 dark:border-slate-800 dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
             Terminal Kiosco RIGO <span className="mx-1 text-slate-400 dark:text-slate-600">·</span>{' '}
-            <span className="text-slate-500 dark:text-slate-400">Sala de Lectura UNA Piura</span>
+            <span className="text-slate-500 dark:text-slate-400">Biblioteca de la UNAIMP</span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg bg-slate-100 p-1 ring-1 ring-inset ring-slate-200 dark:bg-slate-950 dark:ring-slate-800">
               {viewButton('chat', 'Solo Chat', MessageSquare)}
               {viewButton('croquis', 'Solo Croquis', Map)}
-              {viewButton('split', 'Vista Dividida', Columns2, 'hidden sm:inline-flex')}
+              {viewButton('split', 'Vista Dividida', Columns2, 'hidden lg:inline-flex')}
             </div>
             <button
               type="button"
               onClick={() => setFiltersOpen((open) => !open)}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-emerald-600 ring-1 ring-inset ring-slate-300 transition-colors hover:bg-emerald-400 hover:text-slate-950 dark:bg-slate-950 dark:text-emerald-400 dark:ring-emerald-500/30"
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-emerald-600 ring-1 ring-inset ring-slate-300 transition-colors hover:bg-emerald-400 hover:text-slate-950 dark:bg-slate-950 dark:text-emerald-400 dark:ring-emerald-500/30"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               Filtros Avanzados
@@ -106,15 +149,15 @@ function KioskPage() {
         </div>
       </div>
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 px-4 pb-4 pt-4">
+      <main className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-4">
         {filtersOpen ? (
           <AdvancedSearchFilters filters={filters} onFiltersChange={setFilters} onClose={() => setFiltersOpen(false)} />
         ) : null}
 
         {viewMode === 'chat' ? (
-          <section className="flex flex-1 justify-center">
-            <div className="flex h-[60vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950 sm:h-[70vh]">
-              <ChatMessageList messages={messages} isStreaming={isStreaming} onViewLocation={handleViewLocation} onViewPdf={handleViewPdf} />
+          <section className="flex min-h-0 flex-1 justify-center">
+            <div className="flex h-full min-h-0 w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
+              <ChatMessageList messages={messages} isStreaming={isStreaming} onViewLocation={handleViewLocation} onViewPdf={handleViewPdf} onRetry={(text, responseId) => void retryQuestion(text, responseId)} />
             </div>
           </section>
         ) : null}
@@ -122,31 +165,33 @@ function KioskPage() {
         {viewMode === 'croquis' ? (
           <section className="flex-1">
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <LibraryCroquisViewer shelves={shelves} highlightPasillo={pasillo} highlightEstante={estante} onSelectShelf={() => undefined} />
+              <LibraryCroquisViewer shelves={shelves} fixtures={fixtures} highlightPasillo={pasillo} highlightEstante={estante} onSelectShelf={() => undefined} />
             </div>
           </section>
         ) : null}
 
         {viewMode === 'split' ? (
-          <section className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_26rem]">
-            <div className="flex h-[55vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950 lg:h-[70vh]">
-              <ChatMessageList messages={messages} isStreaming={isStreaming} onViewLocation={handleViewLocation} onViewPdf={handleViewPdf} />
+          <section className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_26rem]">
+            <div className="flex h-full min-h-[24rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
+              <ChatMessageList messages={messages} isStreaming={isStreaming} onViewLocation={handleViewLocation} onViewPdf={handleViewPdf} onRetry={(text, responseId) => void retryQuestion(text, responseId)} />
             </div>
             <aside className="flex flex-col gap-4">
               <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                <LibraryCroquisViewer shelves={shelves} highlightPasillo={pasillo} highlightEstante={estante} onSelectShelf={() => undefined} />
+                <LibraryCroquisViewer shelves={shelves} fixtures={fixtures} highlightPasillo={pasillo} highlightEstante={estante} onSelectShelf={() => undefined} />
               </div>
             </aside>
           </section>
         ) : null}
       </main>
 
-      <footer className="border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur transition-colors duration-300 dark:border-slate-800 dark:bg-slate-950/95">
+      <footer className="shrink-0 border-t border-slate-200 bg-white/95 px-4 py-2 backdrop-blur transition-colors duration-300 dark:border-slate-800 dark:bg-slate-950/95">
         <div className="mx-auto flex max-w-7xl flex-col gap-3">
+          <div className="flex justify-end"><PrivacyNotice openInitially /></div>
           <div>
             <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Consultas de demostración:</span>
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {SUGGESTIONS.map((suggestion) => (
+            <div className="relative min-w-0">
+              <div ref={suggestionsRef} className="flex h-8 min-w-0 flex-nowrap gap-2 overflow-hidden">
+              {SUGGESTIONS.slice(0, visibleSuggestionCount).map((suggestion) => (
                 <button
                   key={suggestion}
                   type="button"
@@ -159,6 +204,10 @@ function KioskPage() {
                   {suggestion}
                 </button>
               ))}
+              </div>
+              <div ref={suggestionsMeasureRef} aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 flex w-max flex-nowrap gap-2">
+                {SUGGESTIONS.map((suggestion) => <span key={suggestion} className="shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium">{suggestion}</span>)}
+              </div>
             </div>
           </div>
           <form onSubmit={submit} className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -173,7 +222,7 @@ function KioskPage() {
             <div className="flex shrink-0 gap-2">
               <button
                 type="submit"
-                disabled={isStreaming || !question.trim()}
+                disabled={isStreaming || !question.trim() || invalidYearRange}
                 className="inline-flex flex-1 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-300 disabled:opacity-50 sm:flex-initial"
               >
                 <Send className="h-4 w-4" />
@@ -194,7 +243,7 @@ function KioskPage() {
       <QRModal
         book={selectedBook}
         isOpen={isQrOpen}
-        onClose={() => setIsQrOpen(false)}
+        onClose={closeQr}
         highlightPasillo={pasillo}
         highlightEstante={estante}
       />
@@ -208,13 +257,29 @@ function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLock = useRef(false);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); setError('');
-    const response = await apiFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
-    if (!response.ok) { setError('Credenciales inválidas.'); return; }
-    const payload = await response.json() as { access_token: string };
-    setToken(payload.access_token);
-    navigate('/admin', { replace: true });
+    event.preventDefault();
+    if (submitLock.current) return;
+    submitLock.current = true;
+    setError('');
+    setIsSubmitting(true);
+    try {
+      const response = await apiFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+      if (response.status === 429) { setError('Demasiados intentos. Espera antes de volver a intentar.'); return; }
+      if (response.status === 401) { setError('Credenciales inválidas.'); return; }
+      if (response.status === 422) { setError('El usuario o la contraseña exceden el formato permitido.'); return; }
+      if (!response.ok) { setError(`No se pudo iniciar sesión (HTTP ${response.status}). Intenta de nuevo.`); return; }
+      const payload = await response.json() as { access_token: string };
+      setToken(payload.access_token);
+      navigate('/admin', { replace: true });
+    } catch {
+      setError('No se pudo conectar con el servicio. Intenta de nuevo.');
+    } finally {
+      submitLock.current = false;
+      setIsSubmitting(false);
+    }
   };
   return (
     <>
@@ -237,6 +302,7 @@ function LoginPage() {
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             placeholder="Usuario"
+            disabled={isSubmitting}
             className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
           />
           <input
@@ -244,10 +310,11 @@ function LoginPage() {
             onChange={(event) => setPassword(event.target.value)}
             type="password"
             placeholder="Contraseña"
+            disabled={isSubmitting}
             className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
           />
           {error ? <p className="text-sm text-rose-400">{error}</p> : null}
-          <button className="w-full rounded-lg bg-emerald-400 p-3 font-semibold text-slate-950">Ingresar</button>
+          <button disabled={isSubmitting} className="w-full rounded-lg bg-emerald-400 p-3 font-semibold text-slate-950 disabled:cursor-wait disabled:opacity-60">{isSubmitting ? 'Ingresando…' : 'Ingresar'}</button>
         </form>
       </main>
     </>
@@ -258,15 +325,33 @@ function AdminPage({ authToken }: { authToken: string }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const { shelves, selectedId, setSelected, updateShelf, addShelf, deleteShelf, saveLayout, isDirty } = useCroquisContext();
+  const { shelves, fixtures, selectedId, setSelected, updateShelf, updateFixture, addShelf, deleteShelf, saveLayout, isDirty, canUndo, canRedo, undo, redo } = useCroquisContext();
   const [croquisSaveError, setCroquisSaveError] = useState<string | null>(null);
+  useEffect(() => {
+    const handleHistoryShortcut = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.matches('input, textarea, select, [contenteditable="true"]')) return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+      } else if (event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', handleHistoryShortcut);
+    return () => window.removeEventListener('keydown', handleHistoryShortcut);
+  }, [redo, undo]);
   const tabs: Array<{ id: AdminTab; label: string; description: string; icon: LucideIcon }> = [
     { id: 'dashboard', label: 'Resumen', description: 'Vista general', icon: LayoutDashboard },
     { id: 'ingestion', label: 'Ingesta digital', description: 'PDF y OCR', icon: FileUp },
     { id: 'inventory', label: 'Inventario', description: 'Ejemplares físicos', icon: BookOpen },
-    { id: 'croquis', label: 'Croquis 2D', description: 'Estantes y pasillos', icon: MapPinned },
+    { id: 'croquis', label: 'Croquis', description: 'Distribución 2D y 3D', icon: MapPinned },
     { id: 'telemetry', label: 'Telemetría', description: 'Salud del sistema', icon: Activity },
     { id: 'vector-inspector', label: 'Inspector Vectorial', description: 'RAG y similarity test', icon: Search },
+    { id: 'feedback', label: 'Valoraciones', description: 'Calidad de respuestas', icon: ThumbsUp },
     { id: 'credentials', label: 'Credenciales', description: 'Usuario y contraseña', icon: KeyRound },
   ];
   const active = tabs.find((tab) => tab.id === activeTab) ?? tabs[0];
@@ -386,37 +471,46 @@ function AdminPage({ authToken }: { authToken: string }) {
               <Map className="h-4 w-4" /> Ir al kiosco
             </button>
           </div>
-          {activeTab === 'dashboard' ? <AdminDashboard onNavigate={setActiveTab} /> : null}
-          {activeTab === 'inventory' ? <InventoryTable authToken={authToken} /> : null}
-          {activeTab === 'telemetry' ? <TelemetryCard authToken={authToken} /> : null}
-          {activeTab === 'croquis' ? (
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
-              <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">Croquis editable</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Arrastra las secciones, asigna nombre y código, y guarda el layout persistente.</p>
+          <Suspense fallback={<div className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">Cargando sección…</div>}>
+            {activeTab === 'dashboard' ? <AdminDashboard onNavigate={setActiveTab} /> : null}
+            {activeTab === 'inventory' ? <InventoryTable authToken={authToken} /> : null}
+            {activeTab === 'telemetry' ? <TelemetryCard authToken={authToken} /> : null}
+            {activeTab === 'feedback' ? <FeedbackPanel /> : null}
+            {activeTab === 'croquis' ? (
+              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+                <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">Editor del croquis</h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Arrastra estanterías y muebles completos en 2D o 3D. Guarda el layout para conservar los cambios.</p>
+                  </div>
+                  <div className="flex flex-wrap items-end justify-end gap-2">
+                    <button type="button" onClick={undo} disabled={!canUndo} title="Deshacer último cambio" aria-label="Deshacer último cambio" className="rounded-lg border border-slate-300 bg-white p-2.5 text-slate-700 transition hover:border-emerald-400 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                      <Undo2 className="h-4 w-4" />
+                    </button>
+                    <button type="button" onClick={redo} disabled={!canRedo} title="Rehacer último cambio" aria-label="Rehacer último cambio" className="rounded-lg border border-slate-300 bg-white p-2.5 text-slate-700 transition hover:border-emerald-400 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                      <Redo2 className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCroquisSaveError(null);
+                        saveLayout().catch(() => setCroquisSaveError('No se pudo guardar el croquis. Intenta de nuevo.'));
+                      }}
+                      disabled={!isDirty}
+                      className="rounded-lg bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Guardar layout
+                    </button>
+                    {croquisSaveError ? <p className="text-xs font-medium text-red-500">{croquisSaveError}</p> : null}
+                  </div>
                 </div>
-                <div className="flex flex-col items-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCroquisSaveError(null);
-                      saveLayout().catch(() => setCroquisSaveError('No se pudo guardar el croquis. Intenta de nuevo.'));
-                    }}
-                    disabled={!isDirty}
-                    className="rounded-lg bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Guardar layout
-                  </button>
-                  {croquisSaveError ? <p className="text-xs font-medium text-red-500">{croquisSaveError}</p> : null}
-                </div>
-              </div>
-              <CroquisEditor shelves={shelves} selectedId={selectedId} onSelect={setSelected} onUpdateShelf={updateShelf} onAddShelf={addShelf} onDeleteShelf={deleteShelf} isAdmin />
-            </section>
-          ) : null}
-          {activeTab === 'ingestion' ? <PDFIngestionModal isOpen onClose={() => setActiveTab('dashboard')} authToken={authToken} /> : null}
-          {activeTab === 'vector-inspector' ? <VectorInspectorModal isOpen onClose={() => setActiveTab('dashboard')} authToken={authToken} /> : null}
-          {activeTab === 'credentials' ? <CredentialsPanel authToken={authToken} /> : null}
+                <CroquisEditor shelves={shelves} fixtures={fixtures} selectedId={selectedId} onSelect={setSelected} onUpdateShelf={updateShelf} onUpdateFixture={updateFixture} onAddShelf={addShelf} onDeleteShelf={deleteShelf} isAdmin />
+              </section>
+            ) : null}
+            {activeTab === 'ingestion' ? <PDFIngestionModal isOpen onClose={() => setActiveTab('dashboard')} authToken={authToken} /> : null}
+            {activeTab === 'vector-inspector' ? <VectorInspectorModal isOpen onClose={() => setActiveTab('dashboard')} authToken={authToken} /> : null}
+            {activeTab === 'credentials' ? <CredentialsPanel authToken={authToken} /> : null}
+          </Suspense>
         </main>
       </div>
     </div>

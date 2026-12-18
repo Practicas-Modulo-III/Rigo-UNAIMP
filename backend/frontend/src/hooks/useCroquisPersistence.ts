@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { INITIAL_SHELVES } from '@/components/croquis/initialLayout';
+import { ROOM_FIXTURES } from '@/components/croquis/roomFixtures';
 import { apiFetch } from '@/services/api';
 import type { CroquisLayout } from '@/types';
 
@@ -8,9 +9,9 @@ export const CROQUIS_STORAGE_KEY = 'rigo-croquis-layout-v1';
 // Bumped when the shelf coordinate system changes shape (e.g. canvas 960x540 -> 960x804
 // recalibrated to croquis-mvp.png's native aspect, or new sections added/removed): a layout
 // saved under the old shape would otherwise reapply stale/incomplete data on the new canvas.
-const LAYOUT_VERSION = 3;
+const LAYOUT_VERSION = 4;
 
-const fallbackLayout: CroquisLayout = { version: LAYOUT_VERSION, canvasWidth: 960, canvasHeight: 804, shelves: INITIAL_SHELVES };
+const fallbackLayout: CroquisLayout = { version: LAYOUT_VERSION, canvasWidth: 960, canvasHeight: 804, shelves: INITIAL_SHELVES, fixtures: ROOM_FIXTURES };
 
 export function useCroquisPersistence() {
   const load = useCallback((): CroquisLayout => {

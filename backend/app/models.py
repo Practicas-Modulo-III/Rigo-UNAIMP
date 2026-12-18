@@ -93,6 +93,7 @@ class RAGFeedback(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     message_id: Mapped[str] = mapped_column(String(100), index=True)
     rating: Mapped[int] = mapped_column(Integer)
+    source_codes: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -111,19 +112,24 @@ def seed_database(session: Session, settings: Settings) -> None:
             session.add(Category(name=name))
         session.commit()
 
-    admin_user = session.scalar(select(User).where(User.username == settings.ADMIN_USERNAME))
-    if admin_user is None:
-        session.add(
-            User(
-                username=settings.ADMIN_USERNAME,
-                password_hash=get_password_hash(settings.ADMIN_PASSWORD),
-                is_admin=True,
+    # Environment credentials are only for first-time bootstrap. An administrator may
+    # rename their account in the UI, so looking up only ADMIN_USERNAME could silently
+    # create a second administrator on the next restart.
+    existing_admin = session.scalar(select(User).where(User.is_admin.is_(True)).limit(1))
+    if existing_admin is None:
+        admin_user = session.scalar(select(User).where(User.username == settings.ADMIN_USERNAME))
+        if admin_user is not None and not admin_user.is_admin:
+            raise RuntimeError(
+                "ADMIN_USERNAME is already assigned to a non-admin user; choose a different bootstrap name."
             )
-        )
-    else:
-        # Environment credentials bootstrap only the first administrator. Afterwards,
-        # changes made through the protected admin panel remain persistent.
-        admin_user.is_admin = True
+        if admin_user is None:
+            session.add(
+                User(
+                    username=settings.ADMIN_USERNAME,
+                    password_hash=get_password_hash(settings.ADMIN_PASSWORD),
+                    is_admin=True,
+                )
+            )
     # El catálogo arranca vacío a propósito: solo debe contener ejemplares que el personal
     # haya registrado desde el panel, con su ficha y ubicación reales.
     session.commit()

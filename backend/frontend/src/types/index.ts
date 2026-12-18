@@ -56,8 +56,8 @@ export interface BookDoc {
 
 export interface SearchFilters {
   category: BookCategory;
-  yearStart: number;
-  yearEnd: number;
+  yearStart: number | null;
+  yearEnd: number | null;
   pasillo: string; // 'Todos' | 'Pasillo 1' | 'Pasillo 2' | 'Pasillo 3'
 }
 
@@ -70,7 +70,11 @@ export interface ChatMessage {
   excerpt?: string;
   highlightedPasillo?: number;
   highlightedEstante?: string;
+  isError?: boolean;
+  retryCount?: number;
 }
+
+export const MAX_CHAT_RETRIES = 2;
 
 /** Registro de inventario para el panel de administración */
 export interface InventoryItem {
@@ -113,4 +117,5 @@ export interface CroquisLayout {
   canvasWidth: number; // 960
   canvasHeight: number; // 804
   shelves: ShelfNode[];
+  fixtures?: import('@/components/croquis/roomFixtures').RoomFixture[];
 }
